@@ -1,1 +1,148 @@
 
+name: Gerar APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Criar o projeto Android
+        run: |
+          mkdir -p android/app/src/main/java/com/jnforever/vr android/app/src/main/assets
+          cp index.html android/app/src/main/assets/index.html
+
+          cat > android/settings.gradle <<'FIM'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "JorgesVR"
+          include ':app'
+          FIM
+
+          cat > android/app/build.gradle <<'FIM'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.jnforever.vr'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.jnforever.vr'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '0.1'
+              }
+          }
+          FIM
+
+          cat > android/app/src/main/AndroidManifest.xml <<'FIM'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <application android:label="Jorge\'s VR Smartphone" android:hardwareAccelerated="true">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+                      android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          FIM
+
+          cat > android/app/src/main/java/com/jnforever/vr/MainActivity.java <<'FIM'
+          package com.jnforever.vr;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import java.io.IOException;
+
+          public class MainActivity extends Activity {
+              private static final String BASE = "https://jorge.app.local/";
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle estado) {
+                  super.onCreate(estado);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  web = new WebView(this);
+                  setContentView(web);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  web.addJavascriptInterface(new Ponte(), "Android");
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          if (!r.getUrl().toString().equals(BASE + "index.html")) return null;
+                          try {
+                              return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html"));
+                          } catch (IOException e) {
+                              return null;
+                          }
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest pedido) {
+                          boolean ok = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                          boolean nosso = pedido.getOrigin().toString().startsWith("https://jorge.app.local");
+                          for (String r : pedido.getResources()) {
+                              if (ok && nosso && r.equals(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                                  pedido.grant(new String[]{r});
+                                  return;
+                              }
+                          }
+                          pedido.deny();
+                      }
+                  });
+                  if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+                  }
+                  web.loadUrl(BASE + "index.html");
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean foco) {
+                  super.onWindowFocusChanged(foco);
+                  if (foco) getWindow().getDecorView().setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+              }
+
+              @Override
+              protected void onPause() { super.onPause(); web.onPause(); }
+
+              @Override
+              protected void onResume() { super.onResume(); web.onResume(); }
+
+              class Ponte {
+                  @JavascriptInterface
+                  public void sair() { runOnUiThread(() -> finishAndRemoveTask()); }
+              }
+          }
+          FIM
+      - name: Compilar
+        run: gradle -p android assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JorgesVR-apk
+          path: android/app/build/outputs/apk/debug/jorges-vr-smartphone.apk
